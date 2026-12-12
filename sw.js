@@ -1,7 +1,7 @@
 /* Offline support: keep a copy of the app on the device.
    Opens from the saved copy (works with no internet), and quietly
    fetches a newer copy in the background when the internet is there. */
-const CACHE = "teleprompter-v7";
+const CACHE = "teleprompter-v8";
 const FILES = [
   "./",
   "./index.html",
