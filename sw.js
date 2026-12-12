@@ -1,7 +1,7 @@
 /* Offline support: keep a copy of the app on the device.
    Opens from the saved copy (works with no internet), and quietly
    fetches a newer copy in the background when the internet is there. */
-const CACHE = "teleprompter-v6";
+const CACHE = "teleprompter-v7";
 const FILES = [
   "./",
   "./index.html",
@@ -19,14 +19,16 @@ self.addEventListener("install", e => {
 self.addEventListener("activate", e => {
   e.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE && k !== "vosk-models").map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
 
 self.addEventListener("fetch", e => {
   const req = e.request;
-  if (req.method !== "GET" || new URL(req.url).origin !== location.origin) return;
+  const u = new URL(req.url);
+  if (req.method !== "GET" || u.origin !== location.origin) return;
+  if (/\/(models|lib)\//.test(u.pathname)) return;   // offline voice files: the app stores them itself
   e.respondWith(
     caches.open(CACHE).then(async c => {
       const key = req.mode === "navigate" ? "./index.html" : req;
