@@ -41,6 +41,10 @@ p.l{margin:0 0 .15em}
 #readline::after{content:"";position:absolute;right:-14px;top:-13px;border:10px solid transparent;
   border-left:14px solid var(--line)}
 body.mirror #readline{left:auto;right:0;transform:scaleX(-1)}
+body.rtl #text{font-family:Vazirmatn,"Segoe UI",Tahoma,"Noto Naskh Arabic",sans-serif}
+body.rtl #readline{left:auto;right:0;transform:scaleX(-1)}
+body.rtl.mirror #readline{left:0;right:auto;transform:none}
+body.rtl .chunk,body.rtl .info{direction:ltr;text-align:right}
 
 #bar{position:fixed;left:0;right:0;top:0;z-index:20;display:flex;gap:8px;flex-wrap:wrap;
   align-items:center;padding:10px 12px;background:var(--bar);transition:opacity .4s}
@@ -124,6 +128,7 @@ body.testmode #test{display:block}
       <option value="en-GB">English (UK)</option>
       <option value="en-CA">English (Canada)</option>
       <option value="en-AU">English (Australia)</option>
+      <option value="fa-IR">فارسی (Farsi)</option>
     </select></label>
   <label><button id="restart">Go back to the start</button></label>
 </div>
@@ -159,9 +164,15 @@ const NUM = {zero:0,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine
   hundred:100,thousand:1000,first:"1st",second:"2nd",third:"3rd"};
 const ALIAS = {doctor:"dr",okay:"ok",percent:"%",gonna:"gonna",wanna:"wanna",cosy:"cozy",
   colour:"color",favourite:"favorite",centre:"center",behaviour:"behavior"};
+const FA_MAP = {"ي":"ی","ى":"ی","ئ":"ی","ك":"ک","ة":"ه","ۀ":"ه","أ":"ا","إ":"ا","ٱ":"ا","آ":"ا","ؤ":"و"};
 function norm(t){
   t = t.toLowerCase().replace(/[’‘`]/g,"'").replace(/(\d),(\d)/g,"$1$2");
-  t = t.replace(/[^a-z0-9%']/g,"").replace(/'/g,"");
+  // Persian: unify letter variants, Persian/Arabic digits -> 0-9, drop diacritics, tatweel, half-space
+  t = t.replace(/[يىئكةۀأإٱآؤ]/g, c => FA_MAP[c])
+       .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x06F0))
+       .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660))
+       .replace(/[ً-ٰٟـ‌‍‎‏]/g, "");
+  t = t.replace(/[^a-z0-9%'ء-غف-يپچژکگی]/g,"").replace(/'/g,"");
   if (t in NUM) t = String(NUM[t]);
   if (t in ALIAS) t = ALIAS[t];
   return t;
@@ -194,6 +205,18 @@ function render(src){
   const box = $("text"); box.innerHTML = ""; words = []; chunkEls = [];
   const sel = $("chunks"); sel.length = 1;
   const lines = src.replace(/\r/g,"").split("\n");
+  // Farsi script? -> right-to-left layout
+  const faN = (src.match(/[؀-ۿ]/g) || []).length, enN = (src.match(/[A-Za-z]/g) || []).length;
+  const rtl = faN > enN;
+  document.body.classList.toggle("rtl", rtl);
+  box.dir = rtl ? "rtl" : "ltr";
+  // listen in the script's language automatically
+  const isFa = settings.lang === "fa-IR";
+  if (rtl !== isFa){
+    if (rtl){ settings.enLang = settings.lang; settings.lang = "fa-IR"; }
+    else settings.lang = settings.enLang || "en-US";
+    store.set("settings", settings); if ($("sLang")) $("sLang").value = settings.lang;
+  }
   const hasChunks = lines.some(l => /^\s*===/.test(l));
   let seenChunk = !hasChunks;
   for (const raw of lines){
@@ -231,7 +254,7 @@ function render(src){
     box.appendChild(p);
   }
   setPos(Math.min(store.get("pos",0), words.length), true);
-  status(words.length ? `${words.length} words loaded. Tap ${settings.mode === "manual" ? "“▶ Play”" : "“Start listening”"}. (v3)` : "Load a script to begin (v3)");
+  status(words.length ? `${words.length} words loaded. Tap ${settings.mode === "manual" ? "“▶ Play”" : "“Start listening”"}. (v4)` : "Load a script to begin (v4)");
 }
 
 /* ---------- position + highlight ---------- */
