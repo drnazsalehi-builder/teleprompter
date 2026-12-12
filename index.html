@@ -90,6 +90,8 @@ body.hearing #mic{background:#7f7;box-shadow:0 0 18px #7f7}
 #panel.open,#loader.open{display:block}
 #panel label{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:12px 0}
 #panel input[type=range]{flex:1;max-width:220px}
+#panel select{background:#2a2a31;color:#f5f1e8;border:1px solid #555;border-radius:10px;padding:10px 12px;font-size:17px;min-height:44px;max-width:60%}
+#panel select option,#bar select option{background:#2a2a31;color:#f5f1e8}
 #loader textarea{width:100%;height:45vh;background:#0e0e12;color:#ddd;border:1px solid #333;
   border-radius:10px;padding:10px;font-size:15px}
 #loader .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
@@ -302,7 +304,7 @@ function render(src){
     box.appendChild(p);
   }
   setPos(Math.min(store.get("pos",0), words.length), true);
-  status(words.length ? `${words.length} words loaded. Tap ${settings.mode === "manual" ? "“▶ Play”" : "“Start listening”"}. (v7)` : "Load a script to begin (v7)");
+  status(words.length ? `${words.length} words loaded. Tap ${settings.mode === "manual" ? "“▶ Play”" : "“Start listening”"}. (v8)` : "Load a script to begin (v8)");
 }
 
 /* ---------- position + highlight ---------- */
