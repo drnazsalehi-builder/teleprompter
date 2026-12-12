@@ -33,7 +33,7 @@ self.addEventListener("fetch", e => {
     caches.open(CACHE).then(async c => {
       const key = req.mode === "navigate" ? "./index.html" : req;
       const hit = await c.match(key, {ignoreSearch: true});
-      const fresh = fetch(req).then(r => {
+      const fresh = fetch(req.url, {cache: "no-cache"}).then(r => {   // always ask GitHub for the newest copy
         if (r && r.ok) c.put(key, r.clone());
         return r;
       }).catch(() => null);
