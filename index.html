@@ -3,8 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Voice Teleprompter</title>
+<title>Teleprompter</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
 <style>
+@font-face{font-family:Vazirmatn;src:url(fonts/Vazirmatn-Regular.woff2) format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:Vazirmatn;src:url(fonts/Vazirmatn-Bold.woff2) format("woff2");font-weight:700 900;font-display:swap}
 :root{
   --bg:#000; --ink:#f5f1e8; --read:#5d5a55; --mark:#e0a63a; --dir:#8fa3b8;
   --stress:#fff; --bar:#16161a; --btn:#2a2a31; --accent:#c2457a; --line:#c2457a;
@@ -177,7 +183,21 @@ function norm(t){
   if (t in ALIAS) t = ALIAS[t];
   return t;
 }
-const STOP = new Set("a an the and or but to of in on at is it its i you we he she they that this was be are for with as so do".split(" "));
+const STOP = new Set(("a an the and or but to of in on at is it its i you we he she they that this was be are for with as so do " +
+  "و در به از که را این آن با است هم یک تا برای می نمی ها های یا اما اگر بر من تو ما او شما هر چه ای").split(" "));
+/* one script/heard word -> matching keys. Farsi: split at the half-space and at می/نمی and ها/های,
+   so «می‌خواهیم», «میخواهیم» and «می خواهیم» all become the same keys */
+const isFaKey = k => /[\u0621-\u06CC]/.test(k);
+function faParts(k){
+  if (!isFaKey(k)) return [k];
+  const out = [];
+  let m = k.match(/^(نمی|می)(.{2,})$/);
+  if (m){ out.push(m[1]); k = m[2]; }
+  m = k.match(/^(.{2,}?)(های|ها)$/);
+  if (m){ out.push(m[1], m[2]); } else out.push(k);
+  return out;
+}
+const keysOf = tok => tok.split(/[-–—\/\u200C]+/).map(norm).filter(Boolean).flatMap(faParts);
 function lev(a,b){
   if (Math.abs(a.length-b.length)>2) return 9;
   const m=a.length,n=b.length; let prev=Array.from({length:n+1},(_,j)=>j);
@@ -185,9 +205,21 @@ function lev(a,b){
     cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1)); prev=cur; }
   return prev[n];
 }
+/* spoken (mohavere) Farsi vs written Farsi */
+const FA_SPOKEN = {"یه":"یک","چی":"چه","رو":"را","اون":"ان","اونا":"انها","اینا":"اینها","اونجا":"انجا",
+  "اینجوری":"اینطور","اونجوری":"انطور","چیکار":"چهکار","هیچی":"هیچ","کجا":"کجا","الان":"اکنون","ولی":"اما",
+  "شه":"شود","بشه":"بشود","ره":"رود","بره":"برود","گه":"گوید","بگه":"بگوید","ده":"دهد","بده":"بدهد",
+  "خوام":"خواهم","خوای":"خواهی","خواد":"خواهد","خوایم":"خواهیم","خواین":"خواهید","خوان":"خواهند"};
+const faBase = k => (FA_SPOKEN[k] || k).replace(/ون/g,"ان").replace(/[هدو]$/,"");
+function sameFa(a,b){
+  const ca = faBase(a), cb = faBase(b);
+  if (ca.length >= 2 && ca === cb) return true;
+  return Math.min(ca.length, cb.length) >= 4 && lev(ca, cb) <= 1;
+}
 function same(a,b){
   if (a===b) return true;
   if (!a || !b) return false;
+  if (isFaKey(a) && isFaKey(b)) return sameFa(a,b);
   const sa=a.replace(/(es|s|ed|ing)$/,""), sb=b.replace(/(es|s|ed|ing)$/,"");
   if (sa.length>=3 && sa===sb) return true;
   const L=Math.min(a.length,b.length);
@@ -241,7 +273,7 @@ function render(src){
         if (!tok) continue;
         if (/^\/+$/.test(tok)){ const s=document.createElement("span"); s.className="pz"; s.textContent=tok.replace(/\//g,"|"); p.append(s," "); continue; }
         if (tok==="~"){ const s=document.createElement("span"); s.className="aside"; s.textContent="~"; p.append(s," "); continue; }
-        const keys = tok.split(/[-–—\/]+/).map(norm).filter(Boolean);
+        const keys = keysOf(tok);
         if (!keys.length){ p.append(tok+" "); continue; }
         const s = document.createElement("span"); s.className = "w"; s.textContent = tok;
         const letters = tok.replace(/[^A-Za-z]/g,"");
@@ -254,7 +286,7 @@ function render(src){
     box.appendChild(p);
   }
   setPos(Math.min(store.get("pos",0), words.length), true);
-  status(words.length ? `${words.length} words loaded. Tap ${settings.mode === "manual" ? "“▶ Play”" : "“Start listening”"}. (v4)` : "Load a script to begin (v4)");
+  status(words.length ? `${words.length} words loaded. Tap ${settings.mode === "manual" ? "“▶ Play”" : "“Start listening”"}. (v6)` : "Load a script to begin (v6)");
 }
 
 /* ---------- position + highlight ---------- */
@@ -319,7 +351,8 @@ $("text").addEventListener("click", e => {
 
 /* ---------- matching what was heard to the script ---------- */
 function locate(spoken){
-  const S = spoken.map(norm).filter(Boolean).slice(-8);
+  const S0 = spoken.flatMap(keysOf);
+  const S = S0.slice(settings.lang === "fa-IR" ? -10 : -8);
   if (!S.length || !words.length) return;
   let best = null;
   const lo = Math.max(0, pos-250), hi = Math.min(words.length-1, pos+120);
@@ -585,6 +618,10 @@ if (saved) render(saved); else { render(""); openLoader(); }
 if (!SR) status("This browser can't listen. Open the page in Google Chrome.", true);
 requestAnimationFrame(tick);
 })();
+
+/* offline app: keep a copy on this device */
+if ("serviceWorker" in navigator && location.protocol !== "file:")
+  navigator.serviceWorker.register("sw.js").catch(()=>{});
 </script>
 </body>
 </html>
