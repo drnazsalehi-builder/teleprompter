@@ -50,6 +50,17 @@ body.live #bar:hover,body.live.showbar #bar{opacity:1}
   font-size:17px;cursor:pointer;min-height:44px}
 #bar .big{background:var(--accent);font-weight:700;min-width:150px}
 body.live #bar .big{background:#b33}
+#speedBox{display:none;align-items:center;gap:4px;background:var(--btn);border-radius:10px;padding:0 4px}
+body.manual #speedBox{display:inline-flex}
+body.manual #mic{display:none}
+#speedBox button{min-width:48px;font-size:22px;font-weight:700;background:transparent}
+#speedVal{min-width:34px;text-align:center;font-size:18px;font-weight:700}
+#count{position:fixed;inset:0;z-index:40;display:none;align-items:center;justify-content:center;
+  font-size:30vh;font-weight:800;color:var(--accent);background:#000a;pointer-events:none}
+#count.on{display:flex}
+body.manual .w.done{color:var(--ink)}
+body.manual .w.caps.done{color:var(--stress)}
+body.manual .w.now{background:none}
 #status{font-size:15px;color:#aaa;margin-left:auto;max-width:40%;text-align:right}
 #status.err{color:#ff7b7b}
 #mic{width:12px;height:12px;border-radius:50%;background:#444;display:inline-block}
@@ -81,7 +92,12 @@ body.testmode #test{display:block}
 <div id="readline"></div>
 
 <div id="bar">
-  <button class="big" id="go"><span id="mic"></span> Start listening</button>
+  <select id="mode" title="Voice or Manual">
+    <option value="voice">🎙 Voice</option>
+    <option value="manual">✋ Manual</option>
+  </select>
+  <button class="big" id="go"><span id="mic"></span><span id="goLabel"> Start listening</span></button>
+  <span id="speedBox"><button id="slower" title="Slower">–</button><span id="speedVal">5</span><button id="faster" title="Faster">+</button></span>
   <button id="loadBtn">Script</button>
   <select id="chunks" title="Jump to chunk"><option>Jump to…</option></select>
   <button id="back" title="Back one line">▲</button>
@@ -98,6 +114,7 @@ body.testmode #test{display:block}
   <label>Text width <input type="range" id="sW" min="50" max="98" step="1"></label>
   <label>Reading line height <input type="range" id="sRl" min="0.12" max="0.6" step="0.02"></label>
   <label>Catch-up speed <input type="range" id="sSp" min="0.03" max="0.25" step="0.01"></label>
+  <label>Manual: 3-2-1 countdown before it starts <input type="checkbox" id="sCount"></label>
   <label>Mirror (left↔right, for glass) <input type="checkbox" id="sMirror"></label>
   <label>Upside down <input type="checkbox" id="sFlip"></label>
   <label>Show what it hears <input type="checkbox" id="sHear"></label>
@@ -123,6 +140,7 @@ body.testmode #test{display:block}
 </div>
 
 <div id="heard"></div>
+<div id="count"></div>
 <div id="test"><input id="testIn" placeholder="Test mode: type words as if spoken, press Enter"></div>
 
 <script>
@@ -213,7 +231,7 @@ function render(src){
     box.appendChild(p);
   }
   setPos(Math.min(store.get("pos",0), words.length), true);
-  status(words.length ? `${words.length} words loaded. Tap “Start listening”. (v2)` : "Load a script to begin (v2)");
+  status(words.length ? `${words.length} words loaded. Tap ${settings.mode === "manual" ? "“▶ Play”" : "“Start listening”"}. (v3)` : "Load a script to begin (v3)");
 }
 
 /* ---------- position + highlight ---------- */
@@ -242,21 +260,38 @@ function targetY(){
   const elTop = el.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop;
   return elTop - rl * sc.clientHeight;
 }
-function tick(){
-  if (follow && performance.now() > userUntil){
+let lastT = performance.now();
+function tick(now){
+  now = now || performance.now();
+  const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
+  const manual = settings.mode === "manual";
+  if (manual && playing && now > userUntil){
+    // manual mode: steady glide; speed 1–20, scaled to the text size
+    y += settings.speed * 0.1 * settings.fs * dt;
+    const max = sc.scrollHeight - sc.clientHeight;
+    if (y >= max){ y = max; pauseManual("End of the script."); }
+    sc.scrollTop = y;
+  } else if (follow && now > userUntil){
     const t = targetY(), d = t - y;
     if (Math.abs(d) > 0.5){ y += d * settings.sp; sc.scrollTop = y; }
+    else if (manual) follow = false;          // manual: stop following once we've arrived
   } else y = sc.scrollTop;
   requestAnimationFrame(tick);
 }
-const pauseAuto = () => { userUntil = performance.now() + 2500; };
+const pauseAuto = () => { userUntil = performance.now() + (settings.mode === "manual" ? 1200 : 2500); };
 sc.addEventListener("touchstart", pauseAuto, {passive:true});
+sc.addEventListener("touchmove", pauseAuto, {passive:true});
 sc.addEventListener("wheel", pauseAuto, {passive:true});
 
+/* jump to a word (tap, ▲▼, chunk menu) */
+function jumpTo(i){
+  setPos(i, true); userUntil = 0;
+  if (settings.mode === "manual"){ y = targetY(); sc.scrollTop = y; follow = false; }
+}
 /* tap a word = continue from there */
 $("text").addEventListener("click", e => {
   const s = e.target.closest(".w"); if (!s) return;
-  setPos(+s.dataset.i, true); userUntil = 0;
+  jumpTo(+s.dataset.i);
 });
 
 /* ---------- matching what was heard to the script ---------- */
@@ -346,10 +381,11 @@ async function askMic(){
 }
 async function start(){
   if (!words.length){ openLoader(); return; }
+  if (settings.mode === "manual"){ playManual(); return; }
   if (!SR){ status("This browser can't listen. Open the link in Google Chrome (not Samsung Internet or the Drive viewer).", true); return; }
   if (!(await askMic())) return;
   live = true; document.body.classList.add("live");
-  $("go").lastChild.textContent = " Stop";
+  $("goLabel").textContent = " Stop";
   status("Listening… just start reading.");
   gotWords = false; document.body.classList.remove("words");
   startRec();
@@ -357,12 +393,60 @@ async function start(){
   try{ wakeLock = await navigator.wakeLock.request("screen"); }catch(_){}
 }
 function stop(){
+  if (settings.mode === "manual"){ pauseManual(); return; }
   live = false; document.body.classList.remove("live");
-  $("go").lastChild.textContent = " Start listening";
+  $("goLabel").textContent = " Start listening";
   try{ rec && rec.abort(); }catch(_){}
   try{ wakeLock && wakeLock.release(); }catch(_){}
   status("Paused. Tap a word to continue from there.");
 }
+
+/* ---------- manual mode (no voice): steady scroll at a set speed ---------- */
+let playing = false, counting = 0;
+async function playManual(){
+  if (playing || counting) return;
+  live = true; document.body.classList.add("live");
+  $("goLabel").textContent = " ❚❚ Pause";
+  y = sc.scrollTop; follow = false;
+  try{ wakeLock = await navigator.wakeLock.request("screen"); }catch(_){}
+  if (settings.countdown){
+    const c = $("count");
+    for (const n of [3,2,1]){
+      if (!live) { c.classList.remove("on"); return; }
+      counting = n; c.textContent = n; c.classList.add("on");
+      await new Promise(r => setTimeout(r, 800));
+    }
+    c.classList.remove("on"); counting = 0;
+    if (!live) return;
+  }
+  playing = true; document.body.classList.add("words");
+  y = sc.scrollTop;
+  status("Playing. Use – and + to change the speed.");
+}
+function pauseManual(msg){
+  playing = false; counting = 0; live = false;
+  $("count").classList.remove("on");
+  document.body.classList.remove("live", "words");
+  $("goLabel").textContent = " ▶ Play";
+  try{ wakeLock && wakeLock.release(); }catch(_){}
+  status(msg || "Paused. Tap ▶ Play to go on, or tap a word to start from there.");
+}
+function setSpeed(v){
+  settings.speed = Math.max(1, Math.min(20, v));
+  $("speedVal").textContent = settings.speed;
+  store.set("settings", settings);
+}
+$("slower").onclick = () => setSpeed(settings.speed - 1);
+$("faster").onclick = () => setSpeed(settings.speed + 1);
+
+/* the word now sitting at the reading line (manual mode moves without tracking words) */
+function wordAtLine(){
+  const lineY = sc.getBoundingClientRect().top + settings.rl * sc.clientHeight;
+  for (let i = 0; i < words.length; i++)
+    if (words[i].el.getBoundingClientRect().bottom > lineY) return i;
+  return Math.max(0, words.length - 1);
+}
+
 $("go").onclick = () => live ? stop() : start();
 document.addEventListener("visibilitychange", async () => {
   if (live && document.visibilityState === "visible"){ try{ wakeLock = await navigator.wakeLock.request("screen"); }catch(_){} }
@@ -378,6 +462,7 @@ document.addEventListener("pointerdown", e => {
 /* ---------- manual moves (buttons + Bluetooth remote / keyboard) ---------- */
 function lineStep(dir){
   if (!words.length) return;
+  if (settings.mode === "manual") pos = wordAtLine();
   const cur = words[Math.min(pos, words.length-1)].el;
   const top0 = cur.getBoundingClientRect().top;
   let i = pos;
@@ -387,7 +472,7 @@ function lineStep(dir){
     const t = words[i].el.getBoundingClientRect().top;
     while (i > 0 && Math.abs(words[i-1].el.getBoundingClientRect().top - t) < 2) i--;
   }
-  setPos(i, true); userUntil = 0;
+  jumpTo(i);
 }
 $("fwd").onclick = () => lineStep(1);
 $("back").onclick = () => lineStep(-1);
@@ -396,12 +481,14 @@ document.addEventListener("keydown", e => {
   if (["ArrowDown","PageDown","ArrowRight"].includes(e.key)){ e.preventDefault(); lineStep(1); }
   else if (["ArrowUp","PageUp","ArrowLeft"].includes(e.key)){ e.preventDefault(); lineStep(-1); }
   else if (e.key === " " || e.key === "Enter"){ e.preventDefault(); live ? stop() : start(); }
+  else if (e.key === "+" || e.key === "="){ e.preventDefault(); setSpeed(settings.speed + 1); }
+  else if (e.key === "-" || e.key === "_"){ e.preventDefault(); setSpeed(settings.speed - 1); }
 });
 $("chunks").onchange = e => {
   const c = chunkEls[+e.target.value]; e.target.selectedIndex = 0; if (!c) return;
   let n = c.nextElementSibling;
   while (n && !n.querySelector?.(".w")) n = n.nextElementSibling;
-  const w = n && n.querySelector(".w"); if (w) { setPos(+w.dataset.i, true); userUntil = 0; }
+  const w = n && n.querySelector(".w"); if (w) jumpTo(+w.dataset.i);
 };
 $("fs").onclick = () => {
   if (document.fullscreenElement) document.exitFullscreen?.();
@@ -422,7 +509,14 @@ $("useBtn").onclick = () => {
 $("restart").onclick = () => { setPos(0, true); userUntil = 0; $("panel").classList.remove("open"); };
 
 /* ---------- settings ---------- */
-const settings = Object.assign({fs:56, lh:1.45, w:88, rl:0.30, sp:0.09, mirror:false, flip:false, hear:true, lang:"en-US"}, store.get("settings",{}));
+const settings = Object.assign({fs:56, lh:1.45, w:88, rl:0.30, sp:0.09, mirror:false, flip:false, hear:true, lang:"en-US",
+  mode:"voice", speed:5, countdown:true}, store.get("settings",{}));
+function applyMode(){
+  const manual = settings.mode === "manual";
+  document.body.classList.toggle("manual", manual);
+  $("goLabel").textContent = live ? (manual ? " ❚❚ Pause" : " Stop") : (manual ? " ▶ Play" : " Start listening");
+  $("speedVal").textContent = settings.speed;
+}
 function applySettings(){
   const r = document.documentElement.style;
   r.setProperty("--fs", settings.fs+"px"); r.setProperty("--lh", settings.lh);
@@ -442,6 +536,16 @@ const bind = (id, key, isBool) => {
   });
 };
 bind("sFs","fs"); bind("sLh","lh"); bind("sW","w"); bind("sRl","rl"); bind("sSp","sp");
+bind("sCount","countdown",true);
+$("mode").value = settings.mode;
+$("mode").addEventListener("change", () => {
+  // switching mode: stop whatever is running first
+  if (live){ if (settings.mode === "manual") pauseManual(); else stop(); }
+  settings.mode = $("mode").value; store.set("settings", settings);
+  applyMode();
+  status(settings.mode === "manual" ? "Manual: set the speed with – and +, then tap ▶ Play." : "Voice: tap “Start listening” and read.");
+});
+applyMode();
 bind("sMirror","mirror",true); bind("sFlip","flip",true); bind("sHear","hear",true); bind("sLang","lang");
 $("setBtn").onclick = () => { $("panel").classList.toggle("open"); $("loader").classList.remove("open"); };
 applySettings();
