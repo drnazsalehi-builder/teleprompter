@@ -73,6 +73,12 @@ body.manual .w.caps.done{color:var(--stress)}
 body.manual .w.now{background:none}
 #status{font-size:15px;color:#aaa;margin-left:auto;max-width:40%;text-align:right}
 #status.err{color:#ff7b7b}
+#offBox{background:#26262e;border-radius:10px;padding:10px 12px;margin:6px 0 10px}
+#offState{margin-bottom:8px}
+#offGet{background:var(--accent);border:0;border-radius:10px;padding:10px 14px;min-height:44px;font-weight:700;cursor:pointer}
+#offBar{height:8px;background:#111;border-radius:4px;margin-top:8px;display:none}
+#offBar.on{display:block}
+#offFill{height:100%;width:0;background:#3c3;border-radius:4px}
 #mic{width:12px;height:12px;border-radius:50%;background:#444;display:inline-block}
 body.live #mic{background:#3c3;box-shadow:0 0 10px #3c3}
 body.hearing #mic{background:#7f7;box-shadow:0 0 18px #7f7}
@@ -136,6 +142,16 @@ body.testmode #test{display:block}
       <option value="en-AU">English (Australia)</option>
       <option value="fa-IR">فارسی (Farsi)</option>
     </select></label>
+  <label>Listening
+    <select id="sEngine">
+      <option value="google">Google (needs internet)</option>
+      <option value="offline">Offline (on this device)</option>
+    </select></label>
+  <div id="offBox">
+    <div id="offState">Offline voice: checking…</div>
+    <button id="offGet">Download offline voice (about 95 MB, once)</button>
+    <div id="offBar"><div id="offFill"></div></div>
+  </div>
   <label><button id="restart">Go back to the start</button></label>
 </div>
 
@@ -286,7 +302,7 @@ function render(src){
     box.appendChild(p);
   }
   setPos(Math.min(store.get("pos",0), words.length), true);
-  status(words.length ? `${words.length} words loaded. Tap ${settings.mode === "manual" ? "“▶ Play”" : "“Start listening”"}. (v6)` : "Load a script to begin (v6)");
+  status(words.length ? `${words.length} words loaded. Tap ${settings.mode === "manual" ? "“▶ Play”" : "“Start listening”"}. (v7)` : "Load a script to begin (v7)");
 }
 
 /* ---------- position + highlight ---------- */
@@ -386,7 +402,119 @@ function locate(spoken){
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, live = false, gotWords = false, wakeLock = null, hearTimer = 0;
 function status(t, err){ const s=$("status"); s.textContent=t; s.classList.toggle("err", !!err); }
+/* ---------- offline listening (Vosk, runs on this device, no Google) ---------- */
+const OFF_BASE = /^(localhost|127\.0\.0\.1)$/.test(location.hostname)
+  ? "https://drnazsalehi-builder.github.io/teleprompter/" : "./";
+const OFF_CACHE = "vosk-models";
+const OFF_PARTS = {lib: 2, en: 14, fa: 17};
+const offUrl = (what, i) => what === "lib" ? `${OFF_BASE}lib/vosk.part${i}` : `${OFF_BASE}models/${what}/part${String(i).padStart(2,"0")}`;
+const offLang = () => (settings.lang || "").startsWith("fa") ? "fa" : "en";
+async function offHave(what){
+  try{
+    const c = await caches.open(OFF_CACHE);
+    for (let i = 0; i < OFF_PARTS[what]; i++) if (!(await c.match(offUrl(what, i)))) return false;
+    return true;
+  }catch(_){ return false; }
+}
+async function offReady(){ return (await offHave("lib")) && (await offHave("en")) && (await offHave("fa")); }
+async function offShowState(){
+  const ok = await offReady();
+  $("offState").textContent = ok ? "Offline voice: ready ✓ (English + Farsi)" : "Offline voice: not downloaded yet.";
+  $("offGet").style.display = ok ? "none" : "";
+  return ok;
+}
+async function offDownload(){
+  const btn = $("offGet"); btn.disabled = true;
+  const list = [];
+  for (const w of ["lib","en","fa"]) for (let i = 0; i < OFF_PARTS[w]; i++) list.push(offUrl(w, i));
+  $("offBar").classList.add("on");
+  try{
+    const c = await caches.open(OFF_CACHE);
+    let done = 0;
+    for (const u of list){
+      if (!(await c.match(u))){
+        let r = null;
+        for (let t = 0; t < 3 && !(r && r.ok); t++){ try{ r = await fetch(u, {cache:"no-store"}); }catch(_){ r = null; } }
+        if (!r || !r.ok) throw new Error("couldn't download (" + u.split("/").slice(-2).join("/") + ")");
+        await c.put(u, r);
+      }
+      done++;
+      $("offFill").style.width = Math.round(done / list.length * 100) + "%";
+      $("offState").textContent = `Downloading offline voice… ${Math.round(done / list.length * 100)}%  (keep this screen open)`;
+    }
+    try{ await navigator.storage && navigator.storage.persist && navigator.storage.persist(); }catch(_){}
+  }catch(err){
+    $("offState").textContent = "Download stopped: " + err.message + ". Check the internet and tap the button again — it continues where it stopped.";
+    btn.disabled = false; return;
+  }
+  btn.disabled = false; $("offBar").classList.remove("on");
+  await offShowState();
+}
+async function offBlob(what, type){
+  const c = await caches.open(OFF_CACHE), parts = [];
+  for (let i = 0; i < OFF_PARTS[what]; i++){
+    const r = await c.match(offUrl(what, i));
+    if (!r) throw new Error("offline voice isn't downloaded yet");
+    parts.push(await r.blob());
+  }
+  return new Blob(parts, {type});
+}
+let voskModels = {}, off = null;
+async function offLoad(){
+  if (!window.Vosk){
+    const url = URL.createObjectURL(await offBlob("lib", "text/javascript"));
+    await new Promise((ok, bad) => { const sc = document.createElement("script"); sc.src = url; sc.onload = ok; sc.onerror = () => bad(new Error("couldn't start the offline listener")); document.head.appendChild(sc); });
+  }
+  const L = offLang();
+  if (!voskModels[L]){
+    status(L === "fa" ? "Loading the Farsi offline voice… (about 10–20 s the first time)" : "Loading the English offline voice… (about 10–20 s the first time)");
+    const url = URL.createObjectURL(await offBlob(L, "application/gzip"));
+    voskModels[L] = await window.Vosk.createModel(url);
+  }
+  return voskModels[L];
+}
+async function offStart(){
+  let model;
+  try{ model = await offLoad(); }
+  catch(err){ status("Offline voice: " + err.message + ". Settings → Download offline voice (needs internet once).", true); stop(); return; }
+  if (!live) return;
+  let stream;
+  try{ stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true, noiseSuppression:true, channelCount:1}}); }
+  catch(err){ status("Microphone problem: " + (err && err.name || err), true); stop(); return; }
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const recog = new model.KaldiRecognizer(ctx.sampleRate);
+  let finals = [];
+  const feed = partial => {
+    const ws = finals.concat(partial ? partial.split(/\s+/) : []).filter(Boolean);
+    if (!ws.length) return;
+    gotWords = true; document.body.classList.add("words");
+    status("Listening offline… (words are coming through)");
+    $("heard").textContent = "heard: " + ws.slice(-12).join(" ");
+    document.body.classList.add("hearing"); clearTimeout(hearTimer);
+    hearTimer = setTimeout(()=>document.body.classList.remove("hearing"), 400);
+    locate(ws);
+  };
+  recog.on("partialresult", m => feed(m.result.partial));
+  recog.on("result", m => { const t = (m.result.text || "").trim(); if (t){ finals = finals.concat(t.split(/\s+/)).slice(-12); feed(""); } });
+  const src = ctx.createMediaStreamSource(stream);
+  const node = ctx.createScriptProcessor(4096, 1, 1);
+  node.onaudioprocess = e => { try{ recog.acceptWaveform(e.inputBuffer); }catch(_){} };
+  const mute = ctx.createGain(); mute.gain.value = 0;
+  src.connect(node); node.connect(mute); mute.connect(ctx.destination);
+  off = {stream, ctx, recog, node, src};
+  status("Listening offline… just start reading.");
+}
+function offStop(){
+  if (!off) return;
+  try{ off.node.disconnect(); off.src.disconnect(); }catch(_){}
+  try{ off.stream.getTracks().forEach(t => t.stop()); }catch(_){}
+  try{ off.ctx.close(); }catch(_){}
+  try{ off.recog.remove(); }catch(_){}
+  off = null;
+}
+
 function startRec(){
+  if (settings.engine === "offline"){ offStart(); return; }
   if (!SR){ status("This browser can't listen. Open the page in Google Chrome.", true); return; }
   rec = new SR();
   rec.lang = settings.lang; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
@@ -438,14 +566,15 @@ async function askMic(){
 async function start(){
   if (!words.length){ openLoader(); return; }
   if (settings.mode === "manual"){ playManual(); return; }
-  if (!SR){ status("This browser can't listen. Open the link in Google Chrome (not Samsung Internet or the Drive viewer).", true); return; }
-  if (!(await askMic())) return;
+  const offline = settings.engine === "offline";
+  if (!offline && !SR){ status("This browser can't use Google listening. Settings → Listening → Offline, or open it in Google Chrome.", true); return; }
+  if (!offline && !(await askMic())) return;
   live = true; document.body.classList.add("live");
   $("goLabel").textContent = " Stop";
   status("Listening… just start reading.");
   gotWords = false; document.body.classList.remove("words");
   startRec();
-  setTimeout(() => { if (live && !gotWords) status("No words yet after 8 s. Is this Google Chrome? Is the right microphone chosen?", true); }, 8000);
+  setTimeout(() => { if (live && !gotWords) status(offline ? "No words yet. Speak a little louder or closer to the tablet." : "No words yet after 8 s. Is this Google Chrome? Is the right microphone chosen?", true); }, offline ? 25000 : 8000);
   try{ wakeLock = await navigator.wakeLock.request("screen"); }catch(_){}
 }
 function stop(){
@@ -453,6 +582,7 @@ function stop(){
   live = false; document.body.classList.remove("live");
   $("goLabel").textContent = " Start listening";
   try{ rec && rec.abort(); }catch(_){}
+  offStop();
   try{ wakeLock && wakeLock.release(); }catch(_){}
   status("Paused. Tap a word to continue from there.");
 }
@@ -566,7 +696,7 @@ $("restart").onclick = () => { setPos(0, true); userUntil = 0; $("panel").classL
 
 /* ---------- settings ---------- */
 const settings = Object.assign({fs:56, lh:1.45, w:88, rl:0.30, sp:0.09, mirror:false, flip:false, hear:true, lang:"en-US",
-  mode:"voice", speed:5, countdown:true}, store.get("settings",{}));
+  mode:"voice", speed:5, countdown:true, engine:"google"}, store.get("settings",{}));
 function applyMode(){
   const manual = settings.mode === "manual";
   document.body.classList.toggle("manual", manual);
@@ -603,6 +733,10 @@ $("mode").addEventListener("change", () => {
 });
 applyMode();
 bind("sMirror","mirror",true); bind("sFlip","flip",true); bind("sHear","hear",true); bind("sLang","lang");
+bind("sEngine","engine");
+$("sEngine").addEventListener("input", () => { if (live && settings.mode !== "manual"){ stop(); start(); } offShowState(); });
+$("offGet").onclick = offDownload;
+offShowState();
 $("setBtn").onclick = () => { $("panel").classList.toggle("open"); $("loader").classList.remove("open"); };
 applySettings();
 
@@ -615,7 +749,7 @@ $("testIn").addEventListener("keydown", e => { if (e.key === "Enter"){ window.__
 /* ---------- go ---------- */
 const saved = store.get("src","");
 if (saved) render(saved); else { render(""); openLoader(); }
-if (!SR) status("This browser can't listen. Open the page in Google Chrome.", true);
+if (!SR && settings.engine !== "offline") status("This browser can't use Google listening. Settings → Listening → Offline.", true);
 requestAnimationFrame(tick);
 })();
 
